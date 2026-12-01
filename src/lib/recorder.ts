@@ -1,8 +1,13 @@
 // Gravação da corrida por GPS, inclusive com a tela bloqueada.
 // A tarefa em segundo plano precisa ser definida no escopo do módulo, e este arquivo
 // é importado em src/app/_layout.tsx para que isso aconteça na inicialização do app.
+//
+// Quando a localização em segundo plano não está disponível (por exemplo no Expo Go, ou se a
+// pessoa não permitir "o tempo todo"), a gravação cai para o modo em primeiro plano: o GPS é
+// lido enquanto o app está aberto e a tela é mantida acesa.
 
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
 import * as Location from 'expo-location';
 import * as TaskManager from 'expo-task-manager';
 import type { TrackPoint } from './geo';
@@ -75,42 +80,81 @@ function toPoint(loc: Location.LocationObject, pausedMs: number, segment: number
   };
 }
 
-TaskManager.defineTask<{ locations: Location.LocationObject[] }>(LOCATION_TASK, async ({ data, error }) => {
-  if (error || !data || state.status !== 'recording') return;
+function onLocations(locations: Location.LocationObject[]) {
+  if (state.status !== 'recording') return;
   const since = state.segmentStartedAt ?? 0;
-  const fresh = data.locations.filter((l) => l.timestamp >= since);
+  const fresh = locations.filter((l) => l.timestamp >= since);
   if (!fresh.length) return;
   state = { ...state, points: [...state.points, ...fresh.map((l) => toPoint(l, state.pausedMs, state.segment))] };
   emit();
+}
+
+TaskManager.defineTask<{ locations: Location.LocationObject[] }>(LOCATION_TASK, async ({ data, error }) => {
+  if (error || !data) return;
+  onLocations(data.locations);
 });
+
+/** 'background' grava com a tela bloqueada; 'foreground' só com o app aberto (tela fica acesa). */
+export type Mode = 'background' | 'foreground';
+let backgroundAllowed = false;
+let mode: Mode = 'background';
+let watcher: Location.LocationSubscription | null = null;
+const KEEP_AWAKE_TAG = 'gravacao-corrida';
+
+export function getMode(): Mode {
+  return mode;
+}
 
 export async function requestPermissions(): Promise<string | null> {
   const fg = await Location.requestForegroundPermissionsAsync();
   if (fg.status !== 'granted') return 'Permita o acesso à localização para gravar a corrida.';
-  const bg = await Location.requestBackgroundPermissionsAsync();
-  if (bg.status !== 'granted') {
-    return 'Para gravar com a tela bloqueada, permita a localização "o tempo todo" nas configurações.';
+  try {
+    const bg = await Location.requestBackgroundPermissionsAsync();
+    backgroundAllowed = bg.status === 'granted';
+  } catch {
+    // Expo Go e alguns aparelhos não oferecem localização em segundo plano.
+    backgroundAllowed = false;
   }
   return null;
 }
 
+const UPDATE_OPTIONS = {
+  accuracy: Location.Accuracy.BestForNavigation,
+  distanceInterval: 5,
+  timeInterval: 2000,
+};
+
 async function startUpdates() {
-  await Location.startLocationUpdatesAsync(LOCATION_TASK, {
-    accuracy: Location.Accuracy.BestForNavigation,
-    distanceInterval: 5,
-    timeInterval: 2000,
-    activityType: Location.LocationActivityType.Fitness,
-    showsBackgroundLocationIndicator: true,
-    pausesUpdatesAutomatically: false,
-    foregroundService: {
-      notificationTitle: 'Gravando corrida',
-      notificationBody: 'Seu trajeto está sendo registrado.',
-    },
-  });
+  if (backgroundAllowed) {
+    try {
+      await Location.startLocationUpdatesAsync(LOCATION_TASK, {
+        ...UPDATE_OPTIONS,
+        activityType: Location.LocationActivityType.Fitness,
+        showsBackgroundLocationIndicator: true,
+        pausesUpdatesAutomatically: false,
+        foregroundService: {
+          notificationTitle: 'Gravando corrida',
+          notificationBody: 'Seu trajeto está sendo registrado.',
+        },
+      });
+      mode = 'background';
+      return;
+    } catch {
+      // Cai para o modo em primeiro plano abaixo.
+    }
+  }
+  mode = 'foreground';
+  watcher = await Location.watchPositionAsync(UPDATE_OPTIONS, (loc) => onLocations([loc]));
+  await activateKeepAwakeAsync(KEEP_AWAKE_TAG).catch(() => {});
 }
 
 async function stopUpdates() {
-  if (await Location.hasStartedLocationUpdatesAsync(LOCATION_TASK)) {
+  if (watcher) {
+    watcher.remove();
+    watcher = null;
+    deactivateKeepAwake(KEEP_AWAKE_TAG).catch(() => {});
+  }
+  if (await Location.hasStartedLocationUpdatesAsync(LOCATION_TASK).catch(() => false)) {
     await Location.stopLocationUpdatesAsync(LOCATION_TASK);
   }
 }

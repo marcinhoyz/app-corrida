@@ -73,3 +73,20 @@ test('summarize calcula 5 km a 6:00/km', () => {
   assert.equal(sum.best10kS, null);
   assert.equal(sum.splits.length, 5); // os 10 m finais não viram parcial
 });
+
+test('distância andada durante a pausa não entra na corrida', () => {
+  const before = straightRun([{ meters: 1000, paceSPerKm: 300 }]);
+  const last = before[before.length - 1];
+  // Durante a pausa a pessoa andou 300 m. Os pontos depois do "Retomar" vêm em outro trecho,
+  // com o tempo da pausa já descontado (como o recorder faz).
+  const after = straightRun([{ meters: 1000, paceSPerKm: 300 }]).map((p) => ({
+    ...p,
+    latitude: p.latitude + (last.latitude - before[0].latitude) + 300 / M_PER_DEG,
+    timestamp: p.timestamp + (last.timestamp - before[0].timestamp) + 2000,
+    segment: 1,
+  }));
+  const s = summarize([...before, ...after]);
+  assert.ok(Math.abs(s.distanceM - 2000) < 5, `distância ${s.distanceM}`);
+  assert.equal(cleanTrack([...before, ...after]).length, before.length + after.length);
+  assert.ok(Math.abs((s.avgPaceSPerKm ?? 0) - 300) < 3, `pace ${s.avgPaceSPerKm}`);
+});

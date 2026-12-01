@@ -79,6 +79,9 @@ export default function Gravar() {
           <Stat label="Distância" value={formatDistance(distance)} />
           <Stat label="Pace médio" value={formatPace(pace)} />
         </View>
+        {rec.status !== 'idle' && recorder.getMode() === 'foreground' ? (
+          <Text style={s.hint}>Mantenha o app aberto na tela: com a tela bloqueada o GPS para de gravar.</Text>
+        ) : null}
         {rec.status === 'idle' ? (
           <Pressable style={s.primary} onPress={onStart} disabled={saving}>
             <Text style={s.primaryText}>{saving ? 'Salvando…' : 'Iniciar corrida'}</Text>
@@ -109,5 +112,6 @@ const s = StyleSheet.create({
   primary: { backgroundColor: colors.primary, borderRadius: 12, padding: 16, alignItems: 'center', marginTop: 8 },
   primaryText: { color: '#fff', fontSize: 17, fontWeight: '700' },
   secondary: { borderWidth: 2, borderColor: colors.primary, borderRadius: 12, padding: 14, alignItems: 'center', marginTop: 8 },
+  hint: { color: colors.muted, fontSize: 13, textAlign: 'center' },
   secondaryText: { color: colors.primary, fontSize: 17, fontWeight: '700' },
 });

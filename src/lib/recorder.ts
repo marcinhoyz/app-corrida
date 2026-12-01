@@ -17,9 +17,21 @@ type State = {
   /** Tempo total pausado (ms). É descontado dos timestamps para não inflar o tempo da corrida. */
   pausedMs: number;
   pausedAt: number | null;
+  /** Trecho atual (aumenta a cada "Retomar"); veja TrackPoint.segment. */
+  segment: number;
+  /** Quando o trecho atual começou (ms). Pontos mais antigos (cache do GPS, entregas atrasadas) são ignorados. */
+  segmentStartedAt: number | null;
 };
 
-const IDLE: State = { status: 'idle', points: [], startedAt: null, pausedMs: 0, pausedAt: null };
+const IDLE: State = {
+  status: 'idle',
+  points: [],
+  startedAt: null,
+  pausedMs: 0,
+  pausedAt: null,
+  segment: 0,
+  segmentStartedAt: null,
+};
 let state: State = IDLE;
 const listeners = new Set<(s: State) => void>();
 
@@ -43,7 +55,7 @@ export async function restore(): Promise<void> {
   const raw = await AsyncStorage.getItem(STORAGE_KEY);
   if (!raw) return;
   try {
-    const saved = JSON.parse(raw) as State;
+    const saved = { ...IDLE, ...(JSON.parse(raw) as Partial<State>) };
     const running = await Location.hasStartedLocationUpdatesAsync(LOCATION_TASK).catch(() => false);
     state = { ...saved, status: saved.status === 'idle' ? 'idle' : running ? 'recording' : 'paused' };
     emit();
@@ -52,19 +64,23 @@ export async function restore(): Promise<void> {
   }
 }
 
-function toPoint(loc: Location.LocationObject, pausedMs: number): TrackPoint {
+function toPoint(loc: Location.LocationObject, pausedMs: number, segment: number): TrackPoint {
   return {
     latitude: loc.coords.latitude,
     longitude: loc.coords.longitude,
     altitude: loc.coords.altitude,
     accuracy: loc.coords.accuracy,
     timestamp: loc.timestamp - pausedMs,
+    segment,
   };
 }
 
 TaskManager.defineTask<{ locations: Location.LocationObject[] }>(LOCATION_TASK, async ({ data, error }) => {
   if (error || !data || state.status !== 'recording') return;
-  state = { ...state, points: [...state.points, ...data.locations.map((l) => toPoint(l, state.pausedMs))] };
+  const since = state.segmentStartedAt ?? 0;
+  const fresh = data.locations.filter((l) => l.timestamp >= since);
+  if (!fresh.length) return;
+  state = { ...state, points: [...state.points, ...fresh.map((l) => toPoint(l, state.pausedMs, state.segment))] };
   emit();
 });
 
@@ -100,7 +116,8 @@ async function stopUpdates() {
 }
 
 export async function start() {
-  state = { ...IDLE, status: 'recording', startedAt: Date.now() };
+  const now = Date.now();
+  state = { ...IDLE, status: 'recording', startedAt: now, segmentStartedAt: now };
   emit();
   await startUpdates();
 }
@@ -112,8 +129,16 @@ export async function pause() {
 }
 
 export async function resume() {
-  const extra = state.pausedAt ? Date.now() - state.pausedAt : 0;
-  state = { ...state, status: 'recording', pausedMs: state.pausedMs + extra, pausedAt: null };
+  const now = Date.now();
+  const extra = state.pausedAt ? now - state.pausedAt : 0;
+  state = {
+    ...state,
+    status: 'recording',
+    pausedMs: state.pausedMs + extra,
+    pausedAt: null,
+    segment: state.segment + 1,
+    segmentStartedAt: now,
+  };
   emit();
   await startUpdates();
 }

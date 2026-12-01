@@ -9,7 +9,14 @@ export type TrackPoint = {
   accuracy: number | null;
   /** Milissegundos desde a época Unix. */
   timestamp: number;
+  /**
+   * Trecho da gravação (aumenta a cada "Retomar"). A distância não é somada entre trechos
+   * diferentes, para que o que se andou durante a pausa não entre na corrida.
+   */
+  segment?: number;
 };
+
+const sameSegment = (a: TrackPoint, b: TrackPoint) => (a.segment ?? 0) === (b.segment ?? 0);
 
 export type Split = {
   /** Número do quilômetro, começando em 1. O último pode ser parcial. */
@@ -49,9 +56,9 @@ export function cleanTrack(points: TrackPoint[]): TrackPoint[] {
   for (const p of points) {
     if (p.accuracy != null && p.accuracy > MAX_ACCURACY_M) continue;
     const prev = out[out.length - 1];
-    if (prev) {
+    if (prev && p.timestamp <= prev.timestamp) continue;
+    if (prev && sameSegment(prev, p)) {
       const dt = (p.timestamp - prev.timestamp) / 1000;
-      if (dt <= 0) continue;
       if (haversineM(prev, p) / dt > MAX_SPEED_MPS) continue;
     }
     out.push(p);
@@ -64,7 +71,7 @@ export function cumulativeDistances(points: TrackPoint[]): number[] {
   const acc: number[] = [];
   let total = 0;
   points.forEach((p, i) => {
-    if (i > 0) total += haversineM(points[i - 1], p);
+    if (i > 0 && sameSegment(points[i - 1], p)) total += haversineM(points[i - 1], p);
     acc.push(total);
   });
   return acc;
